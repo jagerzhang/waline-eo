@@ -208,6 +208,8 @@ CLI 直传方式（`edgeone makers deploy`）不再可用 —— 项目 Provider
 （见 `functions/utils/cors-origin.ts`：`if (!allowed.length) return false`），
 表现为前端评论接口被浏览器 CORS 策略拦截、评论完全加载不出。
 
+前台登录回跳兜底同样依赖 `SECURE_DOMAINS` / 后台站点 URL 白名单，未配置时自动禁用以防 JWT 泄露。
+
 ### 本地调试
 
 ```bash

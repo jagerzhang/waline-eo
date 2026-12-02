@@ -5,7 +5,7 @@ import { auth } from './middleware/auth.js';
 import { commentRoutes } from './router/comment.js';
 import { articleRoutes } from './router/article.js';
 import { userRoutes } from './router/user.js';
-import { tokenRoutes } from './router/token.js';
+import { tokenRoutes, getCurrentUserInfo } from './router/token.js';
 import { getSetting, settingsRoutes } from './router/settings.js';
 import { oauthRoutes } from './router/oauth.js';
 import { dbRoutes } from './router/db.js';
@@ -94,6 +94,10 @@ app.route('/api/comment', commentRoutes);
 app.route('/api/article', articleRoutes);
 app.route('/api/user', userRoutes);
 app.route('/api/token', tokenRoutes);
+// @waline/client 3.x 的 ?token= 登录态同步通道写死请求 `${serverURL}/token`（无 /api 前缀），
+// 因此这里只注册 GET /token 兼容别名，复用 GET /api/token 的 handler。
+// 注意：不能把整条 tokenRoutes 挂到 /token，否则会额外暴露 POST 登录、DELETE 登出、/2fa，扩大攻击面。
+app.get('/token', getCurrentUserInfo);
 app.route('/api/settings', settingsRoutes);
 app.route('/api/oauth', oauthRoutes);
 app.route('/api/db', dbRoutes);
@@ -112,11 +116,13 @@ app.get('/ui/worker-setting', async (c) => {
 // Admin panel UI (original @waline/admin from CDN)
 app.get('/ui', async (c) => {
   const url = new URL(c.req.url);
-  const hasDynamic = url.searchParams.has('token') || url.searchParams.has('error');
+  // 登录页注入的回跳目标随 referer 变化，常量 ADMIN_ETAG 不再适用，必须跳过 ETag/304。
+  const hasDynamic = url.searchParams.has('token') || url.searchParams.has('error')
+    || /^\/ui\/login\/?$/.test(url.pathname);
   if (!hasDynamic && c.req.header('If-None-Match') === ADMIN_ETAG) {
     return new Response(null, { status: 304 });
   }
-  const html = await getAdminPage(c.env, c.req.url);
+  const html = await getAdminPage(c.env, c.req.url, c.req.header('referer') || '');
   const headers: Record<string, string> = { 'Content-Type': 'text/html; charset=utf-8' };
   if (!hasDynamic) {
     headers['ETag'] = ADMIN_ETAG;
@@ -126,11 +132,13 @@ app.get('/ui', async (c) => {
 });
 app.get('/ui/', async (c) => {
   const url = new URL(c.req.url);
-  const hasDynamic = url.searchParams.has('token') || url.searchParams.has('error');
+  // 登录页注入的回跳目标随 referer 变化，常量 ADMIN_ETAG 不再适用，必须跳过 ETag/304。
+  const hasDynamic = url.searchParams.has('token') || url.searchParams.has('error')
+    || /^\/ui\/login\/?$/.test(url.pathname);
   if (!hasDynamic && c.req.header('If-None-Match') === ADMIN_ETAG) {
     return new Response(null, { status: 304 });
   }
-  const html = await getAdminPage(c.env, c.req.url);
+  const html = await getAdminPage(c.env, c.req.url, c.req.header('referer') || '');
   const headers: Record<string, string> = { 'Content-Type': 'text/html; charset=utf-8' };
   if (!hasDynamic) {
     headers['ETag'] = ADMIN_ETAG;
@@ -140,11 +148,13 @@ app.get('/ui/', async (c) => {
 });
 app.get('/ui/*', async (c) => {
   const url = new URL(c.req.url);
-  const hasDynamic = url.searchParams.has('token') || url.searchParams.has('error');
+  // 登录页注入的回跳目标随 referer 变化，常量 ADMIN_ETAG 不再适用，必须跳过 ETag/304。
+  const hasDynamic = url.searchParams.has('token') || url.searchParams.has('error')
+    || /^\/ui\/login\/?$/.test(url.pathname);
   if (!hasDynamic && c.req.header('If-None-Match') === ADMIN_ETAG) {
     return new Response(null, { status: 304 });
   }
-  const html = await getAdminPage(c.env, c.req.url);
+  const html = await getAdminPage(c.env, c.req.url, c.req.header('referer') || '');
   const headers: Record<string, string> = { 'Content-Type': 'text/html; charset=utf-8' };
   if (!hasDynamic) {
     headers['ETag'] = ADMIN_ETAG;
@@ -191,7 +201,7 @@ app.get('/api/reset-redirect', async (c) => {
 app.notFound(async (c) => {
   const pathname = new URL(c.req.url).pathname;
   if (pathname === '/ui' || pathname.startsWith('/ui/')) {
-    const html = await getAdminPage(c.env, c.req.url);
+    const html = await getAdminPage(c.env, c.req.url, c.req.header('referer') || '');
     return c.html(html);
   }
   return c.json({ errno: 1, errmsg: 'Not Found' }, 404);

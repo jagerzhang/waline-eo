@@ -6,6 +6,9 @@
  *           profile page (basic info, change password, social binding/unbinding, 2FA setup)
  */
 import type { Env } from '../env.js';
+import { getSetting } from '../router/settings.js';
+import { resolveAllowedOrigins } from '../utils/cors-origin.js';
+import { resolveSafeRedirect } from '../utils/login-redirect.js';
 
 const STATIC_HEAD = `<!doctype html>
 <html lang="zh-CN">
@@ -490,9 +493,32 @@ const STATIC_TAIL = `;
       return /^\\/ui\\/login\\/?$/.test(location.pathname);
     } catch(e) { return false; }
   }
-  function sendPopupResult(data) {
-    try { window.opener.postMessage({ type: 'userInfo', data: data }, '*'); } catch(e) {}
-    window.close();
+  // opener 被浏览器/扩展置空时 postMessage 通道失效，改用「服务端已按白名单校验过的回跳」：
+  // 把 JWT 放进目标页 ?token=，@waline/client 会据此写入 WALINE_USER，并自行
+  // history.replaceState 清除 URL 里的 token，降低留痕。
+  // 桌面端跨站 Referer 常只剩纯 origin 根路径（https://zhang.ge/），服务端会拒绝这类目标：
+  // 前台首页未挂载 Waline，?token= 不会被消费也不会被清理，无效回跳只会扩大 JWT 暴露面。
+  // 因此可靠来源是完整文章页 URL 的 redirect 参数（移动端原生带；桌面端由配套 Blog PR 补上）。
+  // 目标由 getAdminPage 注入（__LOGIN_REDIRECT），白名单为空或目标不合规时为空串，兜底自动禁用。
+  function deliverLoginResult(data) {
+    if (isPopup()) {
+      try { window.opener.postMessage({ type: 'userInfo', data: data }, '*'); } catch(e) {}
+      window.close();
+      return true;
+    }
+    // 仅登录弹窗场景才允许回跳，避免普通后台登录被跳走。
+    var loginPath = /^\\/ui\\/login\\/?$/.test(location.pathname);
+    var hasRedirectParam = new URLSearchParams(location.search).has('redirect');
+    if (!(loginPath || hasRedirectParam)) return false;
+    var target = window.__LOGIN_REDIRECT || '';
+    if (!target) return false;
+    if (!data || !data.token) return false;
+    try {
+      var u = new URL(target);
+      u.searchParams.set('token', data.token);
+      location.replace(u.toString());
+      return true;
+    } catch(e) { return false; }
   }
 
   /* ============ INIT ============ */
@@ -514,9 +540,9 @@ const STATIC_TAIL = `;
       hidePageLoading();
       if (d.errno === 0 && d.data) {
         currentUser = d.data;
-        // 如果是 Waline 客户端的登录弹窗，发送 postMessage 并关闭
         // @waline/client 要求 data 中必须包含 token 字段，GET /api/token 不返回 token，需手动注入
-        if (isPopup()) { d.data.token = token; sendPopupResult(d.data); return; }
+        d.data.token = token;
+        if (deliverLoginResult(d.data)) return;
         showPage('admin');
         updateSidebar();
         navTo(currentUser.type === 'administrator' ? 'users' : 'profile');
@@ -576,8 +602,7 @@ const STATIC_TAIL = `;
         localStorage.setItem('TOKEN', token);
         document.cookie = 'TOKEN=' + encodeURIComponent(token) + ';path=/;max-age=2592000;SameSite=Lax;Secure';
         currentUser = d.data;
-        // 如果是 Waline 客户端的登录弹窗，发送 postMessage 并关闭
-        if (isPopup()) { sendPopupResult(d.data); return; }
+        if (deliverLoginResult(d.data)) return;
         showPage('admin'); updateSidebar();
         navTo(currentUser.type === 'administrator' ? 'users' : 'profile');
       } else if (d.data && d.data['2fa']) {
@@ -1336,11 +1361,27 @@ function safeStringify(s: string): string {
   return JSON.stringify(s).replace(/<\//g, '<\\/');
 }
 
-export async function getAdminPage(env: Env, requestUrl: string): Promise<string> {
+export async function getAdminPage(env: Env, requestUrl: string, referer = ''): Promise<string> {
   const url = new URL(requestUrl);
   const urlToken = url.searchParams.get('token') || '';
   const oauthError = url.searchParams.get('error') || '';
-  return STATIC_HEAD + safeStringify(urlToken) + STATIC_MID + safeStringify(oauthError) + STATIC_TAIL;
+
+  // 回跳目标必须经服务端白名单校验：白名单为空时 resolveSafeRedirect 返回 null，兜底自动禁用。
+  // 桌面端 window.open 不带 redirect，故同时接受 Referer；但纯 origin 根路径会被
+  // resolveSafeRedirect 拒绝（首页未挂载 Waline，token 无人清理），需靠完整文章页 URL 兜底。
+  const kvSiteUrl = (await getSetting('site_url').catch(() => '')) || '';
+  const allowed = resolveAllowedOrigins(env, kvSiteUrl);
+  const safe = resolveSafeRedirect(
+    [url.searchParams.get('redirect'), referer],
+    allowed,
+    url.origin,
+  );
+
+  // 注入到第一个内联 script 内（var t / var oe 之后、if (t) 之前），保证第二个主脚本能读到。
+  // safeStringify 防止 </script> 注入；前导分号用于结束 var oe，STATIC_TAIL 的前导分号用于结束本句，
+  // 因此拼接后不会产生 ;; 或语法破损。非 /ui/login 路径同样注入（值为空串）。
+  const redirectAssign = `;\n  window.__LOGIN_REDIRECT = ${safeStringify(safe || '')}`;
+  return STATIC_HEAD + safeStringify(urlToken) + STATIC_MID + safeStringify(oauthError) + redirectAssign + STATIC_TAIL;
 }
 
 /** Fingerprint for ETag — only valid when no dynamic params */
