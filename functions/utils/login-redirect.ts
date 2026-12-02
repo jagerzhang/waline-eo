@@ -16,10 +16,11 @@ import { normalizeAllowedOrigin } from './cors-origin.js';
  *   根路径」必须拒绝：前台首页实测没有挂载 Waline（无 waline.js / Waline.init /
  *   #waline 容器），?token= 的同步逻辑位于 @waline/client 主组件 onMounted 内，
  *   回跳到首页不会执行，JWT 白白留在地址栏且无人 history.replaceState 清理，
- *   属于无效回跳、反而扩大令牌暴露面。
+ *   属于无效回跳、反而扩大令牌暴露面；此时宁可放弃兜底（保留原 showPage('admin')
+ *   流程），也不要做无效跳转。
  * - 可靠来源是 pathname 非 '/' 的完整文章页 URL：移动端 redirect 参数原生就是这种
  *   形态，桌面端则由配套的 Blog PR 给 window.open 补上 redirect 参数。带任意其他
- *   query 的目标也放行（说明是具体页面而非站点根）。
+ *   query 的目标也放行（说明是具体页面而非站点根），规则不过度收紧。
  */
 export function resolveSafeRedirect(
   candidates: Array<string | null | undefined>,
@@ -63,16 +64,23 @@ export function resolveSafeRedirect(
     );
     if (!allowed) continue;
 
+    // 白名单校验通过后、清理 hash/token 之前，先排除「纯 origin 根路径」目标：
+    // 前台首页 https://zhang.ge/ 实测不挂载 Waline 主组件（无 waline.js script src、
+    // 无 Waline.init、无 id="waline" / wl-* 容器），?token= 同步逻辑位于主组件 onMounted 内，
+    // 回跳过去既不会执行同步（写不进 WALINE_USER），也不会被 history.replaceState 清掉
+    // URL 里的 JWT —— 属于无效回跳，反而扩大令牌暴露面。
+    // 桌面端跨站 Referer 常只剩这种纯 origin，此时宁可放弃兜底（保留原 showPage('admin')
+    // 流程），也不要做无效跳转；pathname 非 '/' 的完整文章页 URL（移动端 redirect 参数、
+    // 配套 Blog PR 的桌面 redirect 参数）必须照常放行，这是兜底唯一可靠来源。
+    // 注意必须是 continue 而非 return null：['纯origin', '完整文章页URL'] 仍能命中第二个候选。
+    if (u.pathname === '/') {
+      const otherParams = [...u.searchParams.keys()].filter((k) => k !== 'token');
+      if (otherParams.length === 0) continue;
+    }
+
     // 去掉 hash 与已有的 token 参数（避免叠加或残留旧令牌），其余 path/query 保留。
     u.hash = '';
     u.searchParams.delete('token');
-
-    // 纯 origin 根路径（pathname === '/' 且除 token 外无任何 query）不可用：
-    // 前台首页未挂载 Waline，?token= 不会被消费，也不会被 history.replaceState 清除，
-    // 无效回跳只会让 JWT 留在地址栏。跳过该候选，继续尝试下一个（没有则最终返回 null）。
-    // pathname 非 '/' 的完整文章页 URL 必须正常放行，这是当前兜底唯一可靠来源。
-    if (u.pathname === '/' && u.searchParams.toString() === '') continue;
-
     return u.toString();
   }
 

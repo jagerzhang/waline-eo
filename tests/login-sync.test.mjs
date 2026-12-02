@@ -127,6 +127,40 @@ test('A: 拒绝纯 origin 根路径目标（首页未挂载 Waline，token 无�
   );
 });
 
+test('A: 只给纯 origin 一个候选时必须返回 null（首页不挂载 Waline）', () => {
+  // 桌面端跨站 Referer 只剩 https://zhang.ge/ 时，宁可放弃兜底也不做无效跳转
+  assert.equal(resolveSafeRedirect(['https://zhang.ge/'], WL, API_ORIGIN), null);
+  assert.equal(resolveSafeRedirect(['https://zhang.ge'], WL, API_ORIGIN), null);
+  assert.equal(resolveSafeRedirect(['https://zhang.ge/?token=OLD'], WL, API_ORIGIN), null);
+  assert.equal(resolveSafeRedirect(['https://zhang.ge/#comments'], WL, API_ORIGIN), null);
+});
+
+test('A: 纯 origin 被跳过后仍命中下一个完整文章页候选（continue 语义）', () => {
+  assert.equal(
+    resolveSafeRedirect(
+      ['https://zhang.ge/', 'https://zhang.ge/wordpress-to-hugo.html'],
+      WL,
+      API_ORIGIN,
+    ),
+    'https://zhang.ge/wordpress-to-hugo.html',
+  );
+});
+
+test('A: 根路径带其他 query 仍放行，完整文章页 URL 照常放行（规则不过度收紧）', () => {
+  assert.equal(
+    resolveSafeRedirect(['https://zhang.ge/?foo=bar'], WL, API_ORIGIN),
+    'https://zhang.ge/?foo=bar',
+  );
+  assert.equal(
+    resolveSafeRedirect(['https://zhang.ge/?token=OLD&foo=bar'], WL, API_ORIGIN),
+    'https://zhang.ge/?foo=bar',
+  );
+  assert.equal(
+    resolveSafeRedirect(['https://zhang.ge/wordpress-to-hugo.html'], WL, API_ORIGIN),
+    'https://zhang.ge/wordpress-to-hugo.html',
+  );
+});
+
 test('A: redirect 参数优先于 referer；非法候选按序回退', () => {
   assert.equal(
     resolveSafeRedirect(['https://zhang.ge/from-redirect', 'https://zhang.ge/from-referer'], WL, API_ORIGIN),
@@ -241,6 +275,30 @@ test('C: 非法 redirect 注入空串（兜底禁用），且不会破坏 JS 语
   assert.equal(injectedRedirect(html), '');
   assertInlineScriptsParse(html);
   assert.doesNotMatch(html, /evil\.com/);
+});
+
+test('C: 完整路径 redirect 注入的就是该完整路径（兜底唯一可靠来源）', { concurrency: false }, async () => {
+  globalThis.WALINE_KV = createKvMock();
+  const target = 'https://zhang.ge/wordpress-to-hugo.html';
+  const html = await getAdminPage(
+    { SECURE_DOMAINS: 'zhang.ge' },
+    `${API_ORIGIN}/ui/login?lng=zh-CN&redirect=${encodeURIComponent(target)}`,
+    '',
+  );
+  assert.equal(injectedRedirect(html), target);
+  assertInlineScriptsParse(html);
+});
+
+test('C: 只给纯 origin Referer、无 redirect 时注入空串（不得回跳首页）', { concurrency: false }, async () => {
+  globalThis.WALINE_KV = createKvMock();
+  const html = await getAdminPage(
+    { SECURE_DOMAINS: 'zhang.ge' },
+    `${API_ORIGIN}/ui/login?lng=zh-CN`,
+    'https://zhang.ge/',
+  );
+  assert.match(html, /window\.__LOGIN_REDIRECT = "";/);
+  assert.equal(injectedRedirect(html), '');
+  assertInlineScriptsParse(html);
 });
 
 test('C: 白名单为空 / 纯 origin Referer 时禁用兜底；完整文章页 Referer 可回跳', { concurrency: false }, async () => {
