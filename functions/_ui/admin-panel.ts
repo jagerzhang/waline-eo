@@ -496,9 +496,10 @@ const STATIC_TAIL = `;
   // opener 被浏览器/扩展置空时 postMessage 通道失效，改用「服务端已按白名单校验过的回跳」：
   // 把 JWT 放进目标页 ?token=，@waline/client 会据此写入 WALINE_USER，并自行
   // history.replaceState 清除 URL 里的 token，降低留痕。
-  // 桌面端 window.open 不带 redirect 参数，Referer 常因 strict-origin-when-cross-origin
-  // 只剩 origin（如 https://zhang.ge/）；回跳首页仍可完成同步，因为 WALINE_USER 是域级 localStorage。
-  // 目标由 getAdminPage 注入（__LOGIN_REDIRECT），白名单为空时为空串，兜底自动禁用。
+  // 桌面端跨站 Referer 常只剩纯 origin 根路径（https://zhang.ge/），服务端会拒绝这类目标：
+  // 前台首页未挂载 Waline，?token= 不会被消费也不会被清理，无效回跳只会扩大 JWT 暴露面。
+  // 因此可靠来源是完整文章页 URL 的 redirect 参数（移动端原生带；桌面端由配套 Blog PR 补上）。
+  // 目标由 getAdminPage 注入（__LOGIN_REDIRECT），白名单为空或目标不合规时为空串，兜底自动禁用。
   function deliverLoginResult(data) {
     if (isPopup()) {
       try { window.opener.postMessage({ type: 'userInfo', data: data }, '*'); } catch(e) {}
@@ -1366,7 +1367,8 @@ export async function getAdminPage(env: Env, requestUrl: string, referer = ''): 
   const oauthError = url.searchParams.get('error') || '';
 
   // 回跳目标必须经服务端白名单校验：白名单为空时 resolveSafeRedirect 返回 null，兜底自动禁用。
-  // 桌面端 window.open 不带 redirect，故同时接受 Referer（可能只剩 origin）作为来源。
+  // 桌面端 window.open 不带 redirect，故同时接受 Referer；但纯 origin 根路径会被
+  // resolveSafeRedirect 拒绝（首页未挂载 Waline，token 无人清理），需靠完整文章页 URL 兜底。
   const kvSiteUrl = (await getSetting('site_url').catch(() => '')) || '';
   const allowed = resolveAllowedOrigins(env, kvSiteUrl);
   const safe = resolveSafeRedirect(

@@ -11,9 +11,15 @@ import { normalizeAllowedOrigin } from './cors-origin.js';
  * - 白名单为空时直接返回 null 禁用兜底：安全优先，宁可退回手工登录方案。
  * - 拒绝非 http(s) 协议、URL 内嵌 credential、以及 api 域自身 origin
  *   （避免循环回跳、避免把 JWT 留在管理域）。
- * - 桌面端 window.open 不带 redirect 参数，且 Referer 常因
- *   strict-origin-when-cross-origin 只剩 origin（如 https://zhang.ge/）；
- *   这仍可用，因为 WALINE_USER 是域级 localStorage，回跳同域首页即可完成同步。
+ * - 桌面端跨站 Referer 按默认 strict-origin-when-cross-origin 通常只剩纯 origin
+ *   根路径（如 https://zhang.ge/），noopener 场景下甚至整个丢失。这类「纯 origin
+ *   根路径」必须拒绝：前台首页实测没有挂载 Waline（无 waline.js / Waline.init /
+ *   #waline 容器），?token= 的同步逻辑位于 @waline/client 主组件 onMounted 内，
+ *   回跳到首页不会执行，JWT 白白留在地址栏且无人 history.replaceState 清理，
+ *   属于无效回跳、反而扩大令牌暴露面。
+ * - 可靠来源是 pathname 非 '/' 的完整文章页 URL：移动端 redirect 参数原生就是这种
+ *   形态，桌面端则由配套的 Blog PR 给 window.open 补上 redirect 参数。带任意其他
+ *   query 的目标也放行（说明是具体页面而非站点根）。
  */
 export function resolveSafeRedirect(
   candidates: Array<string | null | undefined>,
@@ -60,6 +66,13 @@ export function resolveSafeRedirect(
     // 去掉 hash 与已有的 token 参数（避免叠加或残留旧令牌），其余 path/query 保留。
     u.hash = '';
     u.searchParams.delete('token');
+
+    // 纯 origin 根路径（pathname === '/' 且除 token 外无任何 query）不可用：
+    // 前台首页未挂载 Waline，?token= 不会被消费，也不会被 history.replaceState 清除，
+    // 无效回跳只会让 JWT 留在地址栏。跳过该候选，继续尝试下一个（没有则最终返回 null）。
+    // pathname 非 '/' 的完整文章页 URL 必须正常放行，这是当前兜底唯一可靠来源。
+    if (u.pathname === '/' && u.searchParams.toString() === '') continue;
+
     return u.toString();
   }
 

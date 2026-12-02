@@ -95,14 +95,42 @@ test('A: 白名单为空时禁用兜底', () => {
   assert.equal(resolveSafeRedirect([], [], API_ORIGIN), null);
 });
 
-test('A: redirect 参数优先于 referer；referer 仅剩 origin 仍可用', () => {
+test('A: 拒绝纯 origin 根路径目标（首页未挂载 Waline，token 无人清理）', () => {
+  // 桌面端跨站 Referer 按 strict-origin-when-cross-origin 通常只剩这种形态
+  assert.equal(resolveSafeRedirect(['https://zhang.ge/'], WL, API_ORIGIN), null);
+  assert.equal(resolveSafeRedirect([null, 'https://zhang.ge'], WL, API_ORIGIN), null);
+  // 仅带 token 参数、或仅带 hash 的纯根路径同样不可用
+  assert.equal(resolveSafeRedirect(['https://zhang.ge/?token=OLD'], WL, API_ORIGIN), null);
+  assert.equal(resolveSafeRedirect(['https://zhang.ge/#comments'], WL, API_ORIGIN), null);
+  // 带任意其他 query 说明是具体页面，放行
+  assert.equal(
+    resolveSafeRedirect(['https://zhang.ge/?p=1'], WL, API_ORIGIN),
+    'https://zhang.ge/?p=1',
+  );
+  assert.equal(
+    resolveSafeRedirect(['https://zhang.ge/?token=OLD&p=1'], WL, API_ORIGIN),
+    'https://zhang.ge/?p=1',
+  );
+  // pathname 非 '/' 的完整文章页 URL 必须正常放行（移动端 redirect / 桌面端配套 PR 的形态）
+  assert.equal(
+    resolveSafeRedirect(['https://zhang.ge/posts/a.html'], WL, API_ORIGIN),
+    'https://zhang.ge/posts/a.html',
+  );
+  assert.equal(
+    resolveSafeRedirect(['https://www.zhangge.net/post/1?x=1'], WL, API_ORIGIN),
+    'https://www.zhangge.net/post/1?x=1',
+  );
+  // 被拒绝后应继续尝试下一个候选，而不是直接放弃
+  assert.equal(
+    resolveSafeRedirect(['https://zhang.ge/', 'https://zhang.ge/a.html'], WL, API_ORIGIN),
+    'https://zhang.ge/a.html',
+  );
+});
+
+test('A: redirect 参数优先于 referer；非法候选按序回退', () => {
   assert.equal(
     resolveSafeRedirect(['https://zhang.ge/from-redirect', 'https://zhang.ge/from-referer'], WL, API_ORIGIN),
     'https://zhang.ge/from-redirect',
-  );
-  assert.equal(
-    resolveSafeRedirect([null, 'https://zhang.ge/'], WL, API_ORIGIN),
-    'https://zhang.ge/',
   );
   // 第一个候选非法时按序回退到合法 referer（永远不会跳到 evil.com）
   assert.equal(
@@ -215,17 +243,27 @@ test('C: 非法 redirect 注入空串（兜底禁用），且不会破坏 JS 语
   assert.doesNotMatch(html, /evil\.com/);
 });
 
-test('C: 白名单为空时禁用兜底；仅 Referer 来源也可回跳', { concurrency: false }, async () => {
+test('C: 白名单为空 / 纯 origin Referer 时禁用兜底；完整文章页 Referer 可回跳', { concurrency: false }, async () => {
   globalThis.WALINE_KV = createKvMock();
 
   const noWhitelist = await getAdminPage({}, `${API_ORIGIN}/ui/login?redirect=${encodeURIComponent('https://zhang.ge/a.html')}`, '');
   assert.equal(injectedRedirect(noWhitelist), '');
 
-  const byReferer = await getAdminPage(
+  // 桌面端跨站 Referer 只剩纯 origin 根路径时，不得注入（首页未挂载 Waline）
+  const rootReferer = await getAdminPage(
     { SECURE_DOMAINS: 'zhang.ge' },
     `${API_ORIGIN}/ui/login?lng=zh-CN`,
     'https://zhang.ge/',
   );
-  assert.equal(injectedRedirect(byReferer), 'https://zhang.ge/');
-  assertInlineScriptsParse(byReferer);
+  assert.equal(injectedRedirect(rootReferer), '');
+  assertInlineScriptsParse(rootReferer);
+
+  // 完整文章页 URL（含 redirect 参数形态）仍可注入
+  const articleReferer = await getAdminPage(
+    { SECURE_DOMAINS: 'zhang.ge' },
+    `${API_ORIGIN}/ui/login?lng=zh-CN`,
+    'https://zhang.ge/posts/a.html',
+  );
+  assert.equal(injectedRedirect(articleReferer), 'https://zhang.ge/posts/a.html');
+  assertInlineScriptsParse(articleReferer);
 });
