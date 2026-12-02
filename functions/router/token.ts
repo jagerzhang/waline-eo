@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import type { Context } from 'hono';
 import type { Env, Variables } from '../env.js';
 import { verifyPassword } from '../utils/password.js';
 import { signJwt } from '../middleware/auth.js';
@@ -14,8 +15,10 @@ export const tokenRoutes = new Hono<{
 
 /**
  * GET /api/token - Get current user info
+ * 抽成具名导出，供 index.ts 注册 GET /token 兼容别名复用（@waline/client 的 ?token= 同步通道）。
+ * 返回结构与字段保持不变：errno:0 + data.objectId 是客户端判定登录态的硬性条件。
  */
-tokenRoutes.get('/', async (c) => {
+export async function getCurrentUserInfo(c: Context<{ Bindings: Env; Variables: Variables }>) {
   const userInfo = c.get('userInfo');
   if (!userInfo) {
     return c.json({ errno: 1, errmsg: 'Unauthorized' }, 401);
@@ -48,7 +51,9 @@ tokenRoutes.get('/', async (c) => {
       mailMd5,
     },
   });
-});
+}
+
+tokenRoutes.get('/', getCurrentUserInfo);
 
 /**
  * POST /api/token - Login
