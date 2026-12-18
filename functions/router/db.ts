@@ -24,6 +24,13 @@ import {
   getCounterById,
   rebuildCommentIndexes,
 } from '../db/kv-store.js';
+import { mapExportRow, isExportTable, EXPORT_TABLES } from '../db/export-mapping.js';
+import {
+  parseChunkLimit,
+  readExportChunk,
+  InvalidChunkCursorError,
+  CHUNK_MAX_LIMIT,
+} from '../db/export-chunk.js';
 
 export const dbRoutes = new Hono<{ Bindings: Env; Variables: Variables }>();
 
@@ -82,68 +89,51 @@ dbRoutes.get('/', async (c) => {
     },
   };
 
+  // Field mapping is shared with GET /api/db/chunk so a chunked offline export
+  // is identical to what @waline/admin would have downloaded here.
   const comments = await getAllComments();
-  exportData.data.Comment = comments.map((row: any) => ({
-    user_id: row.user_id ?? null,
-    comment: row.comment ?? '',
-    orig: row.orig || row.comment || '',
-    insertedAt: row.insertedAt ?? '',
-    ip: row.ip ?? '',
-    link: row.link ?? '',
-    mail: row.mail ?? '',
-    nick: row.nick ?? '',
-    pid: row.pid ?? null,
-    rid: row.rid ?? null,
-    sticky: row.sticky ?? null,
-    status: row.status ?? 'approved',
-    like: row.like ?? null,
-    ua: row.ua ?? '',
-    url: row.url ?? '',
-    createdAt: row.createdAt ?? '',
-    updatedAt: row.updatedAt ?? '',
-    objectId: row.id,
-  }));
+  exportData.data.Comment = comments.map((row: any) => mapExportRow('Comment', row));
 
   const counters = await getAllCounters();
-  exportData.data.Counter = counters.map((row: any) => ({
-    time: row.time ?? 0,
-    reaction0: row.reaction0 ?? 0,
-    reaction1: row.reaction1 ?? 0,
-    reaction2: row.reaction2 ?? 0,
-    reaction3: row.reaction3 ?? 0,
-    reaction4: row.reaction4 ?? 0,
-    reaction5: row.reaction5 ?? 0,
-    reaction6: row.reaction6 ?? 0,
-    reaction7: row.reaction7 ?? 0,
-    reaction8: row.reaction8 ?? 0,
-    url: row.url ?? '',
-    createdAt: row.createdAt ?? '',
-    updatedAt: row.updatedAt ?? '',
-    objectId: row.id,
-  }));
+  exportData.data.Counter = counters.map((row: any) => mapExportRow('Counter', row));
 
   const users = await getAllUsers();
-  exportData.data.Users = users.map((row: any) => ({
-    display_name: row.display_name ?? '',
-    email: row.email ?? '',
-    password: row.password ?? '',
-    type: row.type ?? 'guest',
-    label: row.label ?? '',
-    url: row.url ?? '',
-    avatar: row.avatar || null,
-    github: row.github || null,
-    twitter: row.twitter || null,
-    facebook: row.facebook || null,
-    google: row.google || null,
-    weibo: row.weibo || null,
-    qq: row.qq || null,
-    '2fa': row['2fa'] || null,
-    createdAt: row.createdAt ?? '',
-    updatedAt: row.updatedAt ?? '',
-    objectId: row.id,
-  }));
+  exportData.data.Users = users.map((row: any) => mapExportRow('Users', row));
 
   return c.json({ errno: 0, data: exportData });
+});
+
+/**
+ * GET /api/db/chunk?table=Comment&cursor=<opaque>&limit=200
+ *
+ * Read-only, admin-only (inherits the dbRoutes guard), one bounded KV page per
+ * invocation. The offline client (scripts/export-chunks.mjs) loops until
+ * data.done === true and assembles the standard waline.json locally.
+ * GET /api/db itself stays untouched for @waline/admin compatibility.
+ */
+dbRoutes.get('/chunk', async (c) => {
+  const table = c.req.query('table');
+  if (!isExportTable(table)) {
+    return c.json({ errno: 1, errmsg: `Invalid table (expected ${EXPORT_TABLES.join('|')})` }, 400);
+  }
+
+  const limit = parseChunkLimit(c.req.query('limit'));
+  if (limit === null) {
+    return c.json({ errno: 1, errmsg: `Invalid limit (1-${CHUNK_MAX_LIMIT})` }, 400);
+  }
+
+  try {
+    const chunk = await readExportChunk(table, c.req.query('cursor') || undefined, limit);
+    return c.json({
+      errno: 0,
+      data: { table, rows: chunk.rows, cursor: chunk.cursor, done: chunk.done },
+    });
+  } catch (error) {
+    if (error instanceof InvalidChunkCursorError) {
+      return c.json({ errno: 1, errmsg: error.message }, 400);
+    }
+    throw error;
+  }
 });
 
 /**

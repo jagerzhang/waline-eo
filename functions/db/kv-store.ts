@@ -74,7 +74,7 @@ function nowIso(): string {
   return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
 }
 
-async function getJson<T>(key: string): Promise<T | null> {
+export async function getJson<T>(key: string): Promise<T | null> {
   try {
     // EdgeOne Pages KV.get returns string | object | ArrayBuffer | ReadableStream.
     // Always fetch as raw string/object, then parse if needed.
@@ -157,7 +157,7 @@ async function removeId(key: string, id: number): Promise<void> {
   }
 }
 
-function listKeyName(k: any): string {
+export function listKeyName(k: any): string {
   if (typeof k === 'string') return k;
   return k?.name || k?.key || '';
 }
@@ -195,7 +195,7 @@ const STATUS_PAGE_SIZE = 100;
 const RECENT_LIMIT = 200;
 const USER_RECENT_LIMIT = 100;
 const KV_LIST_LIMIT = 256;
-const KV_READ_CONCURRENCY = 24;
+export const KV_READ_CONCURRENCY = 24;
 const ROOT_STATUS_INDEX_VERSION = '2';
 const SETTINGS_CACHE_TTL_MS = 30_000;
 const COMMENT_STATUSES = ['approved', 'waiting', 'spam'];
